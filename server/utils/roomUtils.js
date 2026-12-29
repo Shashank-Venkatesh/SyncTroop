@@ -4,6 +4,12 @@ const ROOM_CODE_CHARACTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 
 export const MIN_ROOM_MEMBERS = 2
 export const MAX_ROOM_MEMBERS = 100
+export const DEFAULT_ROOM_TIMER_SETTINGS = {
+  focusMinutes: 25,
+  shortBreakMinutes: 5,
+  longBreakMinutes: 15,
+  cyclesBeforeLongBreak: 4,
+}
 
 export function parseMaxMembers(value) {
   const parsed = Number(value)
@@ -73,6 +79,13 @@ export function serializeRoomBundle(room, currentUser) {
       creatorName: room.creator?.name || room.creatorName || '',
       isCreator: Boolean(currentUserId && creatorId && currentUserId === creatorId),
       createdAt: room.createdAt,
+      timerSettings: {
+        focusMinutes: room.timerSettings?.focusMinutes ?? DEFAULT_ROOM_TIMER_SETTINGS.focusMinutes,
+        shortBreakMinutes: room.timerSettings?.shortBreakMinutes ?? DEFAULT_ROOM_TIMER_SETTINGS.shortBreakMinutes,
+        longBreakMinutes: room.timerSettings?.longBreakMinutes ?? DEFAULT_ROOM_TIMER_SETTINGS.longBreakMinutes,
+        cyclesBeforeLongBreak: room.timerSettings?.cyclesBeforeLongBreak
+          ?? DEFAULT_ROOM_TIMER_SETTINGS.cyclesBeforeLongBreak,
+      },
     },
     members: (room.members || [])
       .filter((member) => member.user)

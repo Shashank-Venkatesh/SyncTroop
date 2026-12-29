@@ -1,4 +1,6 @@
-# What is Pomodoro?
+# SyncTroop v1.5
+
+## What is Pomodoro?
 
 The Pomodoro Technique is a time-management method that breaks work into focused intervals, usually 25 minutes long, separated by short breaks. After several focus cycles, you take a longer break. The idea is simple: work with intention, rest on purpose, and repeat.
 
@@ -7,7 +9,37 @@ SyncTroop builds on that idea by giving you two ways to work:
 - Solo mode for personal focus sessions
 - Group mode for shared rooms with live timer sync, tasks, presence, and chat
 
-# SyncTroop
+## What's new and improved in v1.5
+
+### Interface and landing page
+
+- Applied a Brutalist-inspired visual refresh with bold typography, crisp edges, strong borders, and hard shadows, then refined the colors to keep the interface balanced.
+- Improved visible keyboard focus states and reduced-motion behavior.
+- Refined the landing page with a clearer **Start / Join Group** action, benefit-focused feature descriptions, and a Pomodoro technique fact.
+- Added responsive cursor-hover and button-press interactions.
+
+### Group room
+
+- Placed the shared timer beside the task board and the room space beside chat on larger screens; panels stack on smaller screens.
+- Persisted timer durations with each room. The creator can change shared settings, which update the active phase and synchronize the new timer across room members.
+- Delete the room and its embedded timer, tasks, member list, and chat history when its last connected member leaves or disconnects.
+
+### Chat
+
+- Press **Enter** to send and **Shift+Enter** to add a line break.
+- Keep chat scrolling inside its own pane; incoming messages no longer move the whole page, and readers viewing older messages are not forced to the bottom.
+- Added server send acknowledgements, visible error feedback, and draft preservation when sending fails or the connection is unavailable.
+- Ignore duplicate or wrong-room messages and limit messages to 2,000 characters.
+
+### Responsiveness and performance
+
+- Chat scrolling is confined to the message pane and only follows new messages when the user is already near the bottom, avoiding unnecessary document-level scrolling.
+- Duplicate-message filtering and the message-length limit keep chat updates and individual message payloads bounded.
+- Timer synchronization and chat persistence update only the relevant room fields instead of loading and saving the entire room document. Already-authorized sockets also avoid repeating room-membership database reads for each chat or task event.
+- Room bundle queries select the fields they need and use lean results to reduce document hydration work.
+- These changes reduce database work on room operations, but a before-and-after response-time benchmark has not been run, so no numerical speed improvement is claimed; see [Testing and Performance](#testing-and-performance) for the available deployment measurements.
+
+## About SyncTroop
 
 SyncTroop is a collaborative Pomodoro app built with React, Vite, Node.js, Express, MongoDB, and Socket.IO. It combines a polished focus timer with realtime room coordination so individuals and teams can stay aligned around the same session.
 
@@ -178,17 +210,18 @@ Group rooms are created through the REST API, then synchronized through Socket.I
 
 ## Testing and Performance
 
-The following external deployment metrics were collected on 2026-12-29 from the public links using 10 backend health requests and 5 frontend requests.
+The following external deployment baseline was collected on 2026-12-29 using 10 backend health requests and 5 frontend requests. It is not a before-and-after comparison for v1.5.
 
 | Check | Result | Response time |
 | --- | --- | --- |
 | Backend health, `https://synctroop.onrender.com/health` | 10/10 requests returned HTTP 200 | Median 714.3 ms; p95 1075.1 ms; range 432.7-2172.2 ms |
 | Frontend root, `https://synctroop.vercel.app/` | 0/5 requests returned a successful response; all returned HTTP 404 | Median 394.7 ms; p95 444.3 ms; range 280.0-485.6 ms |
 
-- **Check 12 — measured performance metric:** The current backend health-check baseline is a median of **714.3 ms** and a p95 of **1075.1 ms** across 10 requests. Response-time optimization cannot be confirmed yet because there is no pre-change baseline for comparison.
-- **Check 13 — numerical outcome context:** The backend baseline is reported with sample size (10 requests), unit (milliseconds), percentile context (median/p95), status (HTTP 200), and observed range (432.7-2172.2 ms). The frontend check is not a successful outcome: 5 requests were tested and 0 succeeded because the deployed root returned HTTP 404.
+- The backend health endpoint returned HTTP 200 for all 10 requests. Its measured baseline was a median of **714.3 ms**, p95 of **1075.1 ms**, and observed range of **432.7-2172.2 ms**.
+- The frontend root returned HTTP 404 for all 5 requests, so this check did not verify a working frontend deployment.
+- No pre-v1.5 comparison is available; these measurements do not establish a performance improvement or regression.
 
-Retest both links after frontend deployment is corrected and before/after optimization changes are made. For every optimization, record the same sample size and p50/p95 response-time units so the improvement can be verified.
+Retest both links after the frontend deployment is corrected. To verify future performance changes, compare before-and-after results with the same sample size and record p50/p95 response times in milliseconds.
 
 ## Deployment
 

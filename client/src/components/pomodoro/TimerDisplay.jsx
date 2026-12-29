@@ -36,7 +36,7 @@ export function TimerDisplay({
           <div
             className="relative flex h-72 w-72 items-center justify-center rounded-full border border-white/10 bg-slate-950/60 shadow-[inset_0_0_80px_rgba(0,0,0,0.45)] sm:h-80 sm:w-80 lg:h-[22rem] lg:w-[22rem]"
             style={{
-              backgroundImage: `conic-gradient(rgba(47,212,172,0.95) ${fillPercentage}deg, rgba(255,255,255,0.08) 0deg)`,
+              backgroundImage: `conic-gradient(var(--brut-red) ${fillPercentage}deg, var(--brut-white) 0deg)`,
             }}
           >
             <div className="flex h-[calc(100%-1.6rem)] w-[calc(100%-1.6rem)] flex-col items-center justify-center rounded-full border border-white/10 bg-slate-950/95 text-center">

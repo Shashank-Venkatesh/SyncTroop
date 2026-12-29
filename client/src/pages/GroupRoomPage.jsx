@@ -14,7 +14,7 @@ import { useNetworkStatus } from '../hooks/useNetworkStatus.js'
 import { useSocket } from '../hooks/useSocket.js'
 import { joinRoom } from '../services/api.js'
 import { cn } from '../utils/classNames.js'
-import { getPhaseAccent, getProgressFraction, getPhaseLabel } from '../utils/pomodoro.js'
+import { getPhaseAccent, getPhaseDuration, getProgressFraction, getPhaseLabel } from '../utils/pomodoro.js'
 
 function getCrewStatusTone(status) {
   switch (status) {
@@ -42,7 +42,7 @@ export function GroupRoomPage() {
   const { roomCode } = useParams()
   const navigate = useNavigate()
   const { state, actions } = useApp()
-  const { emitEvent, connectionState, joinSocketRoom } = useSocket()
+  const { socket, emitEvent, connectionState, joinSocketRoom } = useSocket()
   const networkStatus = useNetworkStatus()
   const [roomPanel, setRoomPanel] = useState('rules')
   const [isRoomCodeCopied, setIsRoomCodeCopied] = useState(false)
@@ -306,12 +306,12 @@ export function GroupRoomPage() {
 
   const handleSendMessage = ({ message, workFocused }) => {
     if (!currentUser?.id) {
-      return
+      return Promise.resolve({ ok: false, message: 'Sign in again before sending a message.' })
     }
 
     // Validate message
     if (!message || !message.trim()) {
-      return
+      return Promise.resolve({ ok: false, message: 'Enter a message before sending.' })
     }
 
     const nextMessage = {
@@ -322,10 +322,19 @@ export function GroupRoomPage() {
       workFocused,
     }
 
-    emitEvent('chat-message', {
-      roomCode,
-      message: nextMessage,
-      senderId: currentUser.id,
+    return new Promise((resolve) => {
+      socket.timeout(8000).emit('chat-message', {
+        roomCode,
+        message: nextMessage,
+        senderId: currentUser.id,
+      }, (timeoutError, response) => {
+        if (timeoutError) {
+          resolve({ ok: false, message: 'Message send timed out. Please try again.' })
+          return
+        }
+
+        resolve(response || { ok: false, message: 'Message could not be sent. Please try again.' })
+      })
     })
   }
 
@@ -346,31 +355,24 @@ export function GroupRoomPage() {
     navigate('/group')
   }
 
-  const timerProgress = getProgressFraction(sharedTimer.timer.secondsLeft, sharedTimer.timer.phase === 'focus'
-    ? state.settings.focusMinutes * 60
-    : sharedTimer.timer.phase === 'shortBreak'
-      ? state.settings.shortBreakMinutes * 60
-      : state.settings.longBreakMinutes * 60)
-  const timerTotalSeconds = sharedTimer.timer.phase === 'focus'
-    ? state.settings.focusMinutes * 60
-    : sharedTimer.timer.phase === 'shortBreak'
-      ? state.settings.shortBreakMinutes * 60
-      : state.settings.longBreakMinutes * 60
+  const timerSettings = { ...state.settings, ...room?.timerSettings }
+  const timerTotalSeconds = getPhaseDuration(sharedTimer.timer.phase, timerSettings)
+  const timerProgress = getProgressFraction(sharedTimer.timer.secondsLeft, timerTotalSeconds)
   const timerInfoCards = [
     {
       label: 'Focus timer',
-      value: `${state.settings.focusMinutes} min`,
+      value: `${timerSettings.focusMinutes} min`,
       helper: 'Current work block length',
     },
     {
       label: 'Short break',
-      value: `${state.settings.shortBreakMinutes} min`,
+      value: `${timerSettings.shortBreakMinutes} min`,
       helper: 'Between sprint resets',
     },
     {
       label: 'Long break',
-      value: `${state.settings.longBreakMinutes} min`,
-      helper: `After ${state.settings.cyclesBeforeLongBreak} sprints`,
+      value: `${timerSettings.longBreakMinutes} min`,
+      helper: `After ${timerSettings.cyclesBeforeLongBreak} sprints`,
     },
     {
       label: 'Sprints done',
@@ -436,7 +438,7 @@ export function GroupRoomPage() {
             </div>
           </div>
 
-          <div className="grid gap-6 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,0.65fr)] xl:items-stretch">
+          <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:items-stretch">
             <TimerDisplay
               className="h-full"
               title="Focus session"
@@ -471,7 +473,7 @@ export function GroupRoomPage() {
           </div>
         </section>
 
-        <section className="grid gap-6 xl:grid-cols-[0.92fr_1.08fr] xl:items-stretch">
+        <section className="grid gap-6 lg:grid-cols-[0.92fr_1.08fr] lg:items-stretch">
           <Card className="space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div>

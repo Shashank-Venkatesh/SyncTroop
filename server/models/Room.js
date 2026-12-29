@@ -53,6 +53,33 @@ const messageSchema = new mongoose.Schema({
   }
 }, { timestamps: true });
 
+const timerSettingsSchema = new mongoose.Schema({
+  focusMinutes: {
+    type: Number,
+    default: 25,
+    min: 1,
+    max: 180,
+  },
+  shortBreakMinutes: {
+    type: Number,
+    default: 5,
+    min: 1,
+    max: 60,
+  },
+  longBreakMinutes: {
+    type: Number,
+    default: 15,
+    min: 1,
+    max: 120,
+  },
+  cyclesBeforeLongBreak: {
+    type: Number,
+    default: 4,
+    min: 1,
+    max: 12,
+  },
+}, { _id: false });
+
 const roomSchema = new mongoose.Schema({
   code: {
     type: String,
@@ -77,6 +104,10 @@ const roomSchema = new mongoose.Schema({
   members: [memberSchema],
   tasks: [taskSchema],
   messages: [messageSchema],
+  timerSettings: {
+    type: timerSettingsSchema,
+    default: () => ({}),
+  },
   sharedTimer: {
     phase: {
       type: String,
