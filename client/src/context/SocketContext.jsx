@@ -293,6 +293,23 @@ export function SocketProvider({ children }) {
       }
     }
 
+    const handleTimerSettingsUpdated = (payload) => {
+      if (
+        !payload
+        || payload.roomCode !== stateRef.current.room?.code
+        || !payload.settings
+        || !payload.timer
+      ) {
+        return
+      }
+
+      actions.updateRoomTimerSettings({
+        roomCode: payload.roomCode,
+        settings: payload.settings,
+        timer: payload.timer,
+      })
+    }
+
     const handleTaskUpdate = (payload) => {
       if (!payload) {
         return
@@ -368,7 +385,19 @@ export function SocketProvider({ children }) {
         return
       }
 
-      actions.addMessage(payload.message || payload)
+      const activeRoomCode = stateRef.current.room?.code
+      const message = payload.message || payload
+
+      if (
+        !activeRoomCode
+        || payload.roomCode !== activeRoomCode
+        || !message.id
+        || typeof message.message !== 'string'
+      ) {
+        return
+      }
+
+      actions.addMessage(message)
     }
 
     const handleMemberStatus = (payload) => {
@@ -404,6 +433,7 @@ export function SocketProvider({ children }) {
     socketInstance.on('join-room', handleJoinRoom)
     socketInstance.on('start-timer', handleStartTimer)
     socketInstance.on('sync-timer', handleSyncTimer)
+    socketInstance.on('timer-settings-updated', handleTimerSettingsUpdated)
     socketInstance.on('task-update', handleTaskUpdate)
     socketInstance.on('initial-member-list', handleInitialMemberList)
     socketInstance.on('member-joined', handleMemberJoined)
@@ -419,6 +449,7 @@ export function SocketProvider({ children }) {
       socketInstance.off('join-room', handleJoinRoom)
       socketInstance.off('start-timer', handleStartTimer)
       socketInstance.off('sync-timer', handleSyncTimer)
+      socketInstance.off('timer-settings-updated', handleTimerSettingsUpdated)
       socketInstance.off('task-update', handleTaskUpdate)
       socketInstance.off('initial-member-list', handleInitialMemberList)
       socketInstance.off('member-joined', handleMemberJoined)

@@ -10,6 +10,7 @@ export function useSharedTimer(roomCode) {
   const timer = state.sharedTimer
   const currentUser = state.user
   const isCreator = Boolean(currentUser && state.room && state.room.creatorId === currentUser.id)
+  const timerSettings = { ...state.settings, ...state.room?.timerSettings }
 
   useEffect(() => {
     if (!timer.isRunning) {
@@ -40,7 +41,7 @@ export function useSharedTimer(roomCode) {
         })
       }
     }
-  }, [roomCode, timer.isRunning, timer.phase, timer.secondsLeft, timer.cycleCount, isCreator, emitEvent, currentUser])
+  }, [roomCode, timer, isCreator, emitEvent, currentUser])
 
   const start = () => {
     if (!isCreator || timer.isRunning || !currentUser) {
@@ -69,7 +70,7 @@ export function useSharedTimer(roomCode) {
       roomCode,
       timer: {
         phase: 'focus',
-        secondsLeft: getPhaseDuration('focus', state.settings),
+        secondsLeft: getPhaseDuration('focus', timerSettings),
         isRunning: false,
         startedBy: null,
         cycleCount: 0,

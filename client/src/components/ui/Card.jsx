@@ -6,7 +6,7 @@ export function Card({ children, className, as: Component = 'section', ...props 
   return (
     <Wrapper
       className={cn(
-        'relative overflow-hidden rounded-[1.75rem] border border-white/10 bg-panel/95 p-5 shadow-glow backdrop-blur-xl',
+        'brut-card relative overflow-hidden rounded-[1.75rem] border border-white/10 bg-panel/95 p-5 shadow-glow backdrop-blur-xl',
         className,
       )}
       {...props}

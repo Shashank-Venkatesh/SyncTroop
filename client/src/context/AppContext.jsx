@@ -185,13 +185,14 @@ function appReducer(state, action) {
     }
 
     case 'SET_ROOM_BUNDLE': {
+      const roomTimerSettings = { ...state.settings, ...action.payload.room?.timerSettings }
       const newState = {
         ...state,
         room: action.payload.room,
         members: action.payload.members || [],
         tasks: (action.payload.tasks || []).map(normalizeTask),
         messages: action.payload.messages || [],
-        sharedTimer: action.payload.sharedTimer || createInitialSharedTimer(state.settings),
+        sharedTimer: action.payload.sharedTimer || createInitialSharedTimer(roomTimerSettings),
       }
       console.log('[AppContext] SET_ROOM_BUNDLE:', {
         roomCode: newState.room?.code,
@@ -291,6 +292,10 @@ function appReducer(state, action) {
     }
 
     case 'ADD_MESSAGE':
+      if (!action.payload?.id || state.messages.some((message) => message.id === action.payload.id)) {
+        return state
+      }
+
       return {
         ...state,
         messages: [...state.messages, action.payload],
@@ -347,13 +352,15 @@ function appReducer(state, action) {
     case 'RESET_SHARED_TIMER':
       return {
         ...state,
-        sharedTimer: createInitialSharedTimer(state.settings),
+        sharedTimer: createInitialSharedTimer({ ...state.settings, ...state.room?.timerSettings }),
       }
 
     case 'TICK_SHARED_TIMER': {
       if (!state.sharedTimer.isRunning) {
         return state
       }
+
+      const timerSettings = { ...state.settings, ...state.room?.timerSettings }
 
       if (state.sharedTimer.secondsLeft > 1) {
         return {
@@ -367,7 +374,7 @@ function appReducer(state, action) {
       }
 
       const nextPhase = state.sharedTimer.phase === PHASES.FOCUS
-        ? (state.sharedTimer.cycleCount + 1) % state.settings.cyclesBeforeLongBreak === 0
+        ? (state.sharedTimer.cycleCount + 1) % timerSettings.cyclesBeforeLongBreak === 0
           ? PHASES.LONG_BREAK
           : PHASES.SHORT_BREAK
         : PHASES.FOCUS
@@ -381,7 +388,7 @@ function appReducer(state, action) {
         sharedTimer: {
           ...state.sharedTimer,
           phase: nextPhase,
-          secondsLeft: getPhaseDuration(nextPhase, state.settings),
+          secondsLeft: getPhaseDuration(nextPhase, timerSettings),
           cycleCount: nextCycleCount,
           lastUpdatedAt: Date.now(),
         },
@@ -394,6 +401,23 @@ function appReducer(state, action) {
         sharedTimer: {
           ...state.sharedTimer,
           ...action.payload,
+        },
+      }
+
+    case 'UPDATE_ROOM_TIMER_SETTINGS':
+      if (!state.room || state.room.code !== action.payload.roomCode) {
+        return state
+      }
+
+      return {
+        ...state,
+        room: {
+          ...state.room,
+          timerSettings: action.payload.settings,
+        },
+        sharedTimer: {
+          ...state.sharedTimer,
+          ...action.payload.timer,
         },
       }
 
@@ -470,6 +494,7 @@ export function AppProvider({ children }) {
       addNotification: (notification) => dispatch({ type: 'ADD_NOTIFICATION', payload: notification }),
       removeNotification: (notificationId) => dispatch({ type: 'REMOVE_NOTIFICATION', payload: notificationId }),
       setSharedTimer: (timer) => dispatch({ type: 'SET_SHARED_TIMER', payload: timer }),
+      updateRoomTimerSettings: (payload) => dispatch({ type: 'UPDATE_ROOM_TIMER_SETTINGS', payload }),
       startSharedTimer: (startedBy) => dispatch({ type: 'START_SHARED_TIMER', payload: { startedBy } }),
       resetSharedTimer: () => dispatch({ type: 'RESET_SHARED_TIMER' }),
       tickSharedTimer: () => dispatch({ type: 'TICK_SHARED_TIMER' }),

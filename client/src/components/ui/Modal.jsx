@@ -53,10 +53,10 @@ export function Modal({
       )}
       onMouseDown={() => onClose?.()}
     >
-      <div className="absolute inset-0 bg-slate-950/80 backdrop-blur-md" />
+      <div className="brut-modal-backdrop absolute inset-0 bg-slate-950/80 backdrop-blur-md" />
       <div
         className={cn(
-          'relative w-full rounded-[2rem] border border-white/10 bg-slate-950/95 p-6 shadow-2xl transition-all duration-200',
+          'brut-modal relative w-full rounded-[2rem] border border-white/10 bg-slate-950/95 p-6 shadow-2xl transition-all duration-200',
           maxWidth,
           open ? 'translate-y-0 scale-100 opacity-100' : 'translate-y-3 scale-95 opacity-0',
         )}

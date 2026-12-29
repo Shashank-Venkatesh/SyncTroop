@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Card } from '../ui/Card.jsx'
 import { Button } from '../ui/Button.jsx'
 import { Avatar } from '../ui/Avatar.jsx'
@@ -9,32 +9,64 @@ import { formatClockTime, isWorkFocusedMessage } from '../../utils/pomodoro.js'
 export function ChatCard({ messages, currentUser, onSendMessage, connected }) {
   const [draft, setDraft] = useState('')
   const [warning, setWarning] = useState(false)
-  const bottomRef = useRef(null)
+  const [sendError, setSendError] = useState('')
+  const [isSending, setIsSending] = useState(false)
+  const messagesContainerRef = useRef(null)
+  const shouldStickToBottomRef = useRef(true)
 
   const draftIsWorkFocused = useMemo(() => isWorkFocusedMessage(draft), [draft])
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+  useLayoutEffect(() => {
+    const messagesContainer = messagesContainerRef.current
+
+    if (messagesContainer && shouldStickToBottomRef.current) {
+      messagesContainer.scrollTop = messagesContainer.scrollHeight
+    }
   }, [messages.length])
 
-  const handleSubmit = (event) => {
+  const handleMessagesScroll = (event) => {
+    const { scrollHeight, scrollTop, clientHeight } = event.currentTarget
+    shouldStickToBottomRef.current = scrollHeight - scrollTop - clientHeight <= 48
+  }
+
+  const handleComposerKeyDown = (event) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault()
+      event.currentTarget.form?.requestSubmit()
+    }
+  }
+
+  const handleSubmit = async (event) => {
     event.preventDefault()
 
     const trimmedMessage = draft.trim()
 
-    if (!trimmedMessage) {
+    if (!trimmedMessage || isSending || !connected) {
       return
     }
 
     const workFocused = isWorkFocusedMessage(trimmedMessage)
     setWarning(!workFocused)
+    setSendError('')
+    setIsSending(true)
 
-    onSendMessage?.({
-      message: trimmedMessage,
-      workFocused,
-    })
+    try {
+      const result = await onSendMessage?.({
+        message: trimmedMessage,
+        workFocused,
+      })
 
-    setDraft('')
+      if (result?.ok === false) {
+        setSendError(result.message || 'Message could not be sent. Please try again.')
+        return
+      }
+
+      setDraft('')
+    } catch {
+      setSendError('Message could not be sent. Please try again.')
+    } finally {
+      setIsSending(false)
+    }
   }
 
   return (
@@ -50,7 +82,14 @@ export function ChatCard({ messages, currentUser, onSendMessage, connected }) {
       </div>
 
       <div className="mt-5 flex min-h-[30rem] flex-1 flex-col overflow-hidden rounded-3xl border border-white/10 bg-slate-950/45">
-        <div className="flex-1 min-h-0 space-y-3 overflow-y-auto px-4 py-4">
+        <div
+          ref={messagesContainerRef}
+          onScroll={handleMessagesScroll}
+          role="log"
+          aria-label="Chat messages"
+          aria-live="polite"
+          className="flex-1 min-h-0 space-y-3 overflow-y-auto px-4 py-4"
+        >
           {messages.length > 0 ? (
             messages.map((message) => (
               <div
@@ -81,7 +120,6 @@ export function ChatCard({ messages, currentUser, onSendMessage, connected }) {
               Start a work-focused conversation to keep the room aligned.
             </div>
           )}
-          <div ref={bottomRef} />
         </div>
 
         <form className="shrink-0 border-t border-white/10 p-4" onSubmit={handleSubmit}>
@@ -96,16 +134,32 @@ export function ChatCard({ messages, currentUser, onSendMessage, connected }) {
               multiline
               rows={2}
               value={draft}
-              onChange={(event) => setDraft(event.target.value)}
+              maxLength={2000}
+              aria-label="Chat message"
+              onKeyDown={handleComposerKeyDown}
+              onChange={(event) => {
+                setDraft(event.target.value)
+                setSendError('')
+              }}
               placeholder="Share a blocker, update, or next step..."
             />
 
+            {sendError ? (
+              <p role="alert" className="chat-send-error text-sm text-rose-700">
+                {sendError}
+              </p>
+            ) : null}
+
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-xs text-slate-500">
-                {draft ? (draftIsWorkFocused ? 'Looks on topic.' : 'Potentially off topic.') : 'Press Enter to send.'}
+                {!connected
+                  ? 'Reconnecting. Your draft will stay here.'
+                  : draft
+                    ? (draftIsWorkFocused ? 'Looks on topic.' : 'Potentially off topic.')
+                    : 'Press Enter to send. Shift+Enter for a new line.'}
               </p>
-              <Button type="submit" size="sm" disabled={!draft.trim()}>
-                Send
+              <Button type="submit" size="sm" disabled={!draft.trim() || !connected || isSending}>
+                {isSending ? 'Sending...' : 'Send'}
               </Button>
             </div>
           </div>
