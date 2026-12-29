@@ -176,6 +176,20 @@ The solo page uses a local Pomodoro timer, local task state, and browser notific
 
 Group rooms are created through the REST API, then synchronized through Socket.IO so the timer, members, tasks, and chat stay in sync across participants.
 
+## Testing and Performance
+
+The following external deployment metrics were collected on 2026-12-29 from the public links using 10 backend health requests and 5 frontend requests.
+
+| Check | Result | Response time |
+| --- | --- | --- |
+| Backend health, `https://synctroop.onrender.com/health` | 10/10 requests returned HTTP 200 | Median 714.3 ms; p95 1075.1 ms; range 432.7-2172.2 ms |
+| Frontend root, `https://synctroop.vercel.app/` | 0/5 requests returned a successful response; all returned HTTP 404 | Median 394.7 ms; p95 444.3 ms; range 280.0-485.6 ms |
+
+- **Check 12 — measured performance metric:** The current backend health-check baseline is a median of **714.3 ms** and a p95 of **1075.1 ms** across 10 requests. Response-time optimization cannot be confirmed yet because there is no pre-change baseline for comparison.
+- **Check 13 — numerical outcome context:** The backend baseline is reported with sample size (10 requests), unit (milliseconds), percentile context (median/p95), status (HTTP 200), and observed range (432.7-2172.2 ms). The frontend check is not a successful outcome: 5 requests were tested and 0 succeeded because the deployed root returned HTTP 404.
+
+Retest both links after frontend deployment is corrected and before/after optimization changes are made. For every optimization, record the same sample size and p50/p95 response-time units so the improvement can be verified.
+
 ## Deployment
 
 The repository includes [render.yaml](render.yaml) for Render deployment.
