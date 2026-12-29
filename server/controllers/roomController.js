@@ -3,7 +3,6 @@ import {
   generateRoomCode,
   normalizeRoomCode,
   parseMaxMembers,
-  canAddMember,
   MIN_ROOM_MEMBERS,
   MAX_ROOM_MEMBERS,
   serializeRoomBundle,
@@ -98,35 +97,55 @@ export function createRoomController(io) {
         return res.status(401).json({ message: 'Authentication required.' })
       }
 
-      const room = await Room.findOne({ code: normalizedRoomCode })
-      if (!room) {
-        return res.status(404).json({ message: 'Room not found.' })
-      }
-
-      const existingMember = room.members.find(
-        (entry) => toId(entry.user) === toId(roomUser._id)
+      const userId = toId(roomUser._id)
+      const existingMember = await Room.updateOne(
+        { code: normalizedRoomCode, 'members.user': userId },
+        { $set: { 'members.$.status': 'online' } },
       )
 
-      if (!existingMember) {
-        if (!canAddMember(room)) {
-          return res.status(400).json({
-            message: `Room is full. Maximum capacity of ${room.maxMembers} reached.`,
-          })
+      if (!existingMember.matchedCount) {
+        const addedMember = await Room.updateOne(
+          {
+            code: normalizedRoomCode,
+            'members.user': { $ne: userId },
+            $expr: { $lt: [{ $size: { $ifNull: ['$members', []] } }, '$maxMembers'] },
+          },
+          {
+            $push: {
+              members: { user: roomUser._id, role: 'member', status: 'online' },
+            },
+          },
+        )
+
+        if (!addedMember.matchedCount) {
+          const room = await Room.findOne({ code: normalizedRoomCode })
+            .select('maxMembers members.user')
+            .lean()
+
+          if (!room) {
+            return res.status(404).json({ message: 'Room not found.' })
+          }
+
+          const joinedConcurrently = (room.members || []).some((member) => toId(member.user) === userId)
+          if (joinedConcurrently) {
+            await Room.updateOne(
+              { code: normalizedRoomCode, 'members.user': userId },
+              { $set: { 'members.$.status': 'online' } },
+            )
+          } else {
+            return res.status(400).json({
+              message: `Room is full. Maximum capacity of ${room.maxMembers} reached.`,
+            })
+          }
         }
-
-        room.members.push({ user: roomUser._id, role: 'member', status: 'online' })
-      } else {
-        existingMember.status = 'online'
       }
-
-      await room.save()
 
       // NOTE: member-joined broadcast is handled by the socket.js 'join-room'
       // handler, which fires AFTER the client socket has actually joined the
       // Socket.io room. Broadcasting here would go nowhere because no socket
       // has called socket.join(roomCode) yet at this point in the flow.
 
-      return fetchRoomBundle(room.code, roomUser, res, io)
+      return fetchRoomBundle(normalizedRoomCode, roomUser, res, io)
     } catch (error) {
       console.error('[Room] joinRoom error:', error)
       const message = process.env.NODE_ENV === 'production'
@@ -141,10 +160,10 @@ export function createRoomController(io) {
       const roomCode = normalizeRoomCode(req.query.roomCode)
       if (!roomCode) return res.status(400).json({ message: 'Room code is required.' })
 
-      const room = await Room.findOne({ code: roomCode }).populate(
-        'tasks.assignedTo tasks.completedBy',
-        'name'
-      )
+      const room = await Room.findOne({ code: roomCode })
+        .select('tasks')
+        .populate('tasks.assignedTo tasks.completedBy', 'name')
+        .lean()
       if (!room) return res.status(404).json({ message: 'Room not found.' })
 
       const tasks = room.tasks.map((task) => ({
@@ -168,10 +187,10 @@ export function createRoomController(io) {
       const roomCode = normalizeRoomCode(req.query.roomCode)
       if (!roomCode) return res.status(400).json({ message: 'Room code is required.' })
 
-      const room = await Room.findOne({ code: roomCode }).populate(
-        'members.user',
-        'name email avatar'
-      )
+      const room = await Room.findOne({ code: roomCode })
+        .select('members')
+        .populate('members.user', 'name email avatar')
+        .lean()
       if (!room) return res.status(404).json({ message: 'Room not found.' })
 
       const members = room.members
@@ -197,18 +216,20 @@ export function createRoomController(io) {
 const fetchRoomBundle = async (roomCode, user, res, io) => {
   const normalizedRoomCode = normalizeRoomCode(roomCode)
   const room = await Room.findOne({ code: normalizedRoomCode })
+    .select('code name maxMembers creator members tasks messages sharedTimer timerSettings createdAt')
     .populate('creator', 'name')
     .populate('members.user', 'name email avatar')
     .populate('tasks.assignedTo', 'name')
     .populate('tasks.completedBy', 'name')
     .populate('messages.user', 'name avatar')
+    .lean()
 
   if (!room) {
     console.error(`[Room] Room not found: ${normalizedRoomCode}`)
     return res.status(404).json({ message: 'Room not found.' })
   }
 
-  const roomData = room.toObject({ getters: true })
+  const roomData = room
   
   console.log(`[Room] Fetching bundle for ${normalizedRoomCode}:`, {
     roomCode: roomData.code,

@@ -1,8 +1,9 @@
 import { Server as SocketIOServer } from 'socket.io'
+import mongoose from 'mongoose'
 import jwt from 'jsonwebtoken'
 import Room from './models/Room.js'
 import User from './models/User.js'
-import { normalizeRoomCode, canAddMember } from './utils/roomUtils.js'
+import { DEFAULT_ROOM_TIMER_SETTINGS, normalizeRoomCode, canAddMember } from './utils/roomUtils.js'
 
 function toId(value) {
   if (!value) return ''
@@ -61,19 +62,36 @@ async function canAccessRoom(roomCode, userId) {
   const room = await Room.findOne({
     code: roomCode,
     'members.user': userId,
-  }).select('_id')
+  }).select('_id').lean()
 
   return Boolean(room)
 }
 
-async function joinSocketRoom(socket, payload = {}, eventName = 'unknown') {
+async function setRoomMemberOnline(roomCode, userId) {
+  const result = await Room.updateOne({
+    code: roomCode,
+    'members.user': userId,
+  }, {
+    $set: { 'members.$.status': 'online' },
+  })
+
+  return result.matchedCount > 0
+}
+
+async function joinSocketRoom(socket, payload = {}, eventName = 'unknown', markOnline = false) {
   const roomCode = resolveRoomCode(socket, payload)
 
   if (!roomCode) {
     return ''
   }
 
-  const hasRoomAccess = await canAccessRoom(roomCode, socket.data.userId)
+  if (!markOnline && socket.rooms.has(roomCode)) {
+    return roomCode
+  }
+
+  const hasRoomAccess = markOnline
+    ? await setRoomMemberOnline(roomCode, socket.data.userId)
+    : await canAccessRoom(roomCode, socket.data.userId)
 
   if (!hasRoomAccess) {
     console.warn(
@@ -126,15 +144,90 @@ function normalizeMessagePayload(payload = {}) {
 
 function normalizeTimerPayload(payload = {}) {
   const source = payload.timer && typeof payload.timer === 'object' ? payload.timer : payload
+  const validPhases = new Set(['focus', 'shortBreak', 'longBreak'])
+  const phase = validPhases.has(source.phase) ? source.phase : 'focus'
 
   return {
-    phase: source.phase || 'focus',
-    secondsLeft: Number.isFinite(Number(source.secondsLeft)) ? Number(source.secondsLeft) : 1500,
+    phase,
+    secondsLeft: Number.isFinite(Number(source.secondsLeft))
+      ? Math.min(Math.max(Number(source.secondsLeft), 0), 10800)
+      : 1500,
     isRunning: Boolean(source.isRunning),
     startedBy: source.startedBy ? String(source.startedBy) : null,
     cycleCount: Number.isFinite(Number(source.cycleCount)) ? Number(source.cycleCount) : 0,
     lastUpdatedAt: source.lastUpdatedAt || Date.now(),
   }
+}
+
+function normalizeTimerSettings(payload = {}) {
+  const source = payload.settings && typeof payload.settings === 'object'
+    ? payload.settings
+    : payload
+  const ranges = {
+    focusMinutes: [1, 180],
+    shortBreakMinutes: [1, 60],
+    longBreakMinutes: [1, 120],
+    cyclesBeforeLongBreak: [1, 12],
+  }
+  const settings = {}
+
+  for (const [key, [minimum, maximum]] of Object.entries(ranges)) {
+    const value = Number(source[key] ?? DEFAULT_ROOM_TIMER_SETTINGS[key])
+
+    if (!Number.isInteger(value) || value < minimum || value > maximum) {
+      return null
+    }
+
+    settings[key] = value
+  }
+
+  return settings
+}
+
+function getTimerDurationSeconds(phase, settings) {
+  switch (phase) {
+    case 'shortBreak':
+      return settings.shortBreakMinutes * 60
+    case 'longBreak':
+      return settings.longBreakMinutes * 60
+    default:
+      return settings.focusMinutes * 60
+  }
+}
+
+function hasRoomSocketForUser(io, roomCode, userId) {
+  const roomSockets = io.sockets.adapter.rooms.get(roomCode)
+
+  if (!roomSockets) {
+    return false
+  }
+
+  for (const socketId of roomSockets) {
+    const roomSocket = io.sockets.sockets.get(socketId)
+    if (roomSocket && toId(roomSocket.data.userId) === userId) {
+      return true
+    }
+  }
+
+  return false
+}
+
+async function deleteRoomIfUnoccupied(io, roomCode) {
+  if (io.sockets.adapter.rooms.get(roomCode)?.size) {
+    return false
+  }
+
+  const result = await Room.deleteOne({
+    code: roomCode,
+    members: { $not: { $elemMatch: { status: 'online' } } },
+  })
+
+  if (result.deletedCount) {
+    console.log(`[Room] Deleted empty room ${roomCode}`)
+    return true
+  }
+
+  return false
 }
 
 async function upsertRoomMember(roomCode, memberPayload) {
@@ -167,42 +260,38 @@ async function upsertRoomMember(roomCode, memberPayload) {
 }
 
 async function removeRoomMember(roomCode, memberId) {
-  const room = await Room.findOne({ code: roomCode })
-
-  if (!room || !memberId) {
+  if (!memberId) {
     return false
   }
 
-  const initialLength = room.members.length
-  room.members = room.members.filter((member) => toId(member.user) !== memberId)
+  const result = await Room.updateOne(
+    { code: roomCode, members: { $elemMatch: { user: memberId, status: 'away' } } },
+    { $pull: { members: { user: memberId, status: 'away' } } },
+  )
 
-  if (room.members.length === initialLength) {
-    return false
-  }
-
-  await room.save()
-
-  return true
+  return result.modifiedCount > 0
 }
 
 async function setMemberStatus(roomCode, memberId, status) {
-  const room = await Room.findOne({ code: roomCode }).populate('members.user', 'name email avatar')
-
-  if (!room || !memberId) {
+  if (!memberId) {
     return null
   }
 
-  const member = room.members.find((entry) => toId(entry.user) === memberId)
+  const room = await Room.findOneAndUpdate(
+    { code: roomCode, 'members.user': memberId },
+    { $set: { 'members.$.status': status } },
+    { new: true, projection: { 'members.$': 1 } },
+  )
+    .populate('members.user', 'name email avatar')
+    .lean()
+  const member = room?.members?.[0]
 
-  if (!member) {
+  if (!member?.user) {
     return null
   }
-
-  member.status = status
-  await room.save()
 
   return {
-    id: member.user._id.toString(),
+    id: toId(member.user),
     name: member.user.name || '',
     email: member.user.email || '',
     avatar: member.user.avatar || '',
@@ -212,30 +301,40 @@ async function setMemberStatus(roomCode, memberId, status) {
 }
 
 async function saveRoomMessage(roomCode, messagePayload) {
-  const room = await Room.findOne({ code: roomCode })
-
-  if (!room || !messagePayload.userId || !messagePayload.message) {
+  if (!messagePayload.userId || !messagePayload.message) {
     return null
   }
 
-  const user = await User.findById(messagePayload.userId).select('name avatar')
+  const messageId = new mongoose.Types.ObjectId()
+  const timestamp = new Date()
+  const user = await User.findById(messagePayload.userId).select('name avatar').lean()
+  const updateResult = await Room.updateOne(
+    { code: roomCode },
+    {
+      $push: {
+        messages: {
+          _id: messageId,
+          user: messagePayload.userId,
+          message: messagePayload.message,
+          workFocused: messagePayload.workFocused,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        },
+      },
+    },
+  )
 
-  const message = room.messages.create({
-    user: messagePayload.userId,
-    message: messagePayload.message,
-    workFocused: messagePayload.workFocused,
-  })
-
-  room.messages.push(message)
-  await room.save()
+  if (!updateResult.matchedCount) {
+    return null
+  }
 
   return {
-    id: message._id.toString(),
+    id: messageId.toString(),
     userId: messagePayload.userId,
     username: user?.name || messagePayload.username,
     avatar: user?.avatar || messagePayload.avatar,
     message: messagePayload.message,
-    timestamp: message.createdAt,
+    timestamp,
     workFocused: messagePayload.workFocused,
   }
 }
@@ -254,8 +353,10 @@ function normalizeTaskList(room) {
 
 async function broadcastRoomTasks(io, roomCode) {
   const room = await Room.findOne({ code: roomCode })
+    .select('tasks')
     .populate('tasks.assignedTo', 'name')
     .populate('tasks.completedBy', 'name')
+    .lean()
 
   if (!room) {
     return
@@ -268,68 +369,93 @@ async function broadcastRoomTasks(io, roomCode) {
 }
 
 async function applyTaskUpdate(roomCode, payload, userId) {
-  const room = await Room.findOne({ code: roomCode })
-
-  if (!room) {
-    return
-  }
-
   const action = payload.action
   const taskPayload = payload.task || {}
 
   if (action === 'create') {
     if (!taskPayload.title || !taskPayload.assignedToId) {
-      return
+      return false
     }
 
-    room.tasks.push({
-      title: String(taskPayload.title).trim().slice(0, 200),
-      assignedTo: taskPayload.assignedToId,
-      completed: false,
-    })
+    const now = new Date()
+    const result = await Room.updateOne(
+      { code: roomCode, 'members.user': userId },
+      {
+        $push: {
+          tasks: {
+            title: String(taskPayload.title).trim().slice(0, 200),
+            assignedTo: taskPayload.assignedToId,
+            completed: false,
+            createdAt: now,
+            updatedAt: now,
+          },
+        },
+      },
+    )
+    return result.matchedCount > 0
   }
 
   if (action === 'toggle') {
     const taskId = toId(taskPayload.id)
-    const task = room.tasks.id(taskId)
 
-    if (!task) {
-      return
+    if (!taskId) {
+      return false
     }
 
     const nextCompleted = Boolean(taskPayload.completed)
-    task.completed = nextCompleted
-    task.completedBy = nextCompleted ? userId : null
+    const result = await Room.updateOne(
+      { code: roomCode, 'tasks._id': taskId },
+      {
+        $set: {
+          'tasks.$.completed': nextCompleted,
+          'tasks.$.completedBy': nextCompleted ? userId : null,
+          'tasks.$.updatedAt': new Date(),
+        },
+      },
+    )
+    return result.matchedCount > 0
   }
 
   if (action === 'delete') {
     const taskId = toId(payload.taskId || taskPayload.id)
 
-    if (taskId) {
-      room.tasks = room.tasks.filter((task) => task._id.toString() !== taskId)
+    if (!taskId) {
+      return false
     }
+
+    const result = await Room.updateOne(
+      { code: roomCode },
+      { $pull: { tasks: { _id: taskId } } },
+    )
+    return result.modifiedCount > 0
   }
 
-  await room.save()
+  return false
 }
 
-async function updateRoomTimer(roomCode, timerPayload) {
-  const room = await Room.findOne({ code: roomCode })
-
-  if (!room) {
-    return null
+async function updateRoomTimer(roomCode, timerPayload, userId, timerSettings = null) {
+  const updates = {
+    'sharedTimer.phase': timerPayload.phase,
+    'sharedTimer.secondsLeft': timerPayload.secondsLeft,
+    'sharedTimer.isRunning': timerPayload.isRunning,
+    'sharedTimer.startedBy': timerPayload.startedBy || null,
+    'sharedTimer.cycleCount': timerPayload.cycleCount,
+    'sharedTimer.lastUpdatedAt': timerPayload.lastUpdatedAt,
+    'members.$.status': 'online',
   }
 
-  room.sharedTimer.phase = timerPayload.phase
-  room.sharedTimer.secondsLeft = timerPayload.secondsLeft
-  room.sharedTimer.isRunning = timerPayload.isRunning
-  room.sharedTimer.startedBy = timerPayload.startedBy || null
-  room.sharedTimer.cycleCount = timerPayload.cycleCount
-  room.sharedTimer.lastUpdatedAt = timerPayload.lastUpdatedAt
+  if (timerSettings) {
+    Object.entries(timerSettings).forEach(([key, value]) => {
+      updates[`timerSettings.${key}`] = value
+    })
+  }
 
-  await room.save()
+  const result = await Room.updateOne(
+    { code: roomCode, creator: userId, 'members.user': userId },
+    { $set: updates },
+  )
 
-  return timerPayload
+  return result.matchedCount > 0
 }
 
 function handleSocketError(eventName, error) {
@@ -409,7 +535,7 @@ export function initializeSocket(server, { origin = 'http://localhost:5173' } = 
     })
 
     socket.on('join-room', async (payload = {}) => {
-      const roomCode = await joinSocketRoom(socket, payload, 'join-room')
+      const roomCode = await joinSocketRoom(socket, payload, 'join-room', true)
 
       if (roomCode) {
         console.log(`[Socket] join-room: user ${socket.data.userId} joined room ${roomCode}, socket: ${socket.id}`)
@@ -418,18 +544,11 @@ export function initializeSocket(server, { origin = 'http://localhost:5173' } = 
       if (!roomCode) return
 
       try {
-        const updatedMember = await setMemberStatus(roomCode, socket.data.userId, 'online')
-
-        if (updatedMember) {
-          io.to(roomCode).emit('member-status', {
-            roomCode,
-            member: updatedMember,
-            senderId: socket.data.userId,
-          })
-        }
-
         // Send initial member list to the joining user
-        const room = await Room.findOne({ code: roomCode }).populate('members.user', 'name email avatar')
+        const room = await Room.findOne({ code: roomCode })
+          .select('members')
+          .populate('members.user', 'name email avatar')
+          .lean()
         if (room && room.members.length > 0) {
           // Send all members of the room to the joining user, not just connected ones
           const membersList = room.members
@@ -455,8 +574,11 @@ export function initializeSocket(server, { origin = 'http://localhost:5173' } = 
           // duplicate "X joined" notifications.
           const joiner = membersList.find((m) => m.id === socket.data.userId)
           if (joiner) {
-            const wasAlreadyOnline = updatedMember && updatedMember.status === 'online'
-              && room.members.some((m) => toId(m.user) === socket.data.userId && m.status === 'online')
+            io.to(roomCode).emit('member-status', {
+              roomCode,
+              member: joiner,
+              senderId: socket.data.userId,
+            })
 
             // Only check if there are OTHER sockets for this user already in the room
             // (i.e., this is a genuine reconnect, not a first join)
@@ -541,22 +663,27 @@ export function initializeSocket(server, { origin = 'http://localhost:5173' } = 
           return
         }
 
-        const updated = await removeRoomMember(roomCode, memberId)
-
-        if (updated) {
-          console.log(`[Broadcast] 📢 User (ID: ${memberId}) LEFT room "${roomCode}"`)
-          // Broadcast to remaining members BEFORE the socket leaves the room
-          socket.to(roomCode).emit('member-left', {
-            roomCode,
-            memberId,
-            senderId: socket.data.userId,
-          })
-          console.log(`[Broadcast] ✅ Broadcast complete for leave event in room: ${roomCode}`)
-        }
-
-        // Now leave the Socket.io room and clear local state
         socket.leave(roomCode)
         socket.data.roomCode = ''
+
+        if (!hasRoomSocketForUser(io, roomCode, memberId)) {
+          await Room.updateOne(
+            { code: roomCode, 'members.user': memberId },
+            { $set: { 'members.$.status': 'away' } },
+          )
+          const updated = await removeRoomMember(roomCode, memberId)
+
+          if (updated) {
+            console.log(`[Broadcast] User (ID: ${memberId}) left room "${roomCode}"`)
+            io.to(roomCode).emit('member-left', {
+              roomCode,
+              memberId,
+              senderId: socket.data.userId,
+            })
+          }
+        }
+
+        await deleteRoomIfUnoccupied(io, roomCode)
       } catch (error) {
         handleSocketError('member-left', error)
         socket.emit('socket-error', {
@@ -566,25 +693,33 @@ export function initializeSocket(server, { origin = 'http://localhost:5173' } = 
       }
     })
 
-    socket.on('chat-message', async (payload = {}) => {
+    socket.on('chat-message', async (payload = {}, acknowledge) => {
+      const respond = typeof acknowledge === 'function' ? acknowledge : () => {}
+      const failMessage = (message) => {
+        socket.emit('socket-error', {
+          event: 'chat-message',
+          message,
+        })
+        respond({ ok: false, message })
+      }
+
       try {
         if (isChatRateLimited(socket)) {
-          socket.emit('socket-error', {
-            event: 'chat-message',
-            message: 'You are sending messages too quickly. Please slow down.',
-          })
+          failMessage('You are sending messages too quickly. Please slow down.')
           return
         }
 
         const roomCode = await joinSocketRoom(socket, payload, 'chat-message')
 
         if (!roomCode) {
+          failMessage('Could not join the room. Try again before sending.')
           return
         }
 
         const message = normalizeMessagePayload({ ...payload, authenticatedUserId: socket.data.userId })
 
         if (!message.userId || !message.message) {
+          failMessage('Enter a message before sending.')
           return
         }
 
@@ -596,13 +731,14 @@ export function initializeSocket(server, { origin = 'http://localhost:5173' } = 
             message: savedMessage,
             senderId: socket.data.userId,
           })
+          respond({ ok: true })
+          return
         }
+
+        failMessage('Message could not be saved. Please try again.')
       } catch (error) {
         handleSocketError('chat-message', error)
-        socket.emit('socket-error', {
-          event: 'chat-message',
-          message: 'Failed to send message.',
-        })
+        failMessage('Failed to send message.')
       }
     })
 
@@ -627,15 +763,24 @@ export function initializeSocket(server, { origin = 'http://localhost:5173' } = 
 
     socket.on('start-timer', async (payload = {}) => {
       try {
-        const roomCode = await joinSocketRoom(socket, payload, 'start-timer')
-
+        const roomCode = resolveRoomCode(socket, payload)
         if (!roomCode) {
           return
         }
 
         const timer = normalizeTimerPayload(payload)
-        await updateRoomTimer(roomCode, timer)
+        const updated = await updateRoomTimer(roomCode, timer, socket.data.userId)
 
+        if (!updated) {
+          socket.emit('socket-error', {
+            event: 'start-timer',
+            message: 'Only the room creator can control the shared timer.',
+          })
+          return
+        }
+
+        socket.join(roomCode)
+        socket.data.roomCode = roomCode
         io.to(roomCode).emit('start-timer', {
           roomCode,
           timer,
@@ -648,15 +793,24 @@ export function initializeSocket(server, { origin = 'http://localhost:5173' } = 
 
     socket.on('sync-timer', async (payload = {}) => {
       try {
-        const roomCode = await joinSocketRoom(socket, payload, 'sync-timer')
-
+        const roomCode = resolveRoomCode(socket, payload)
         if (!roomCode) {
           return
         }
 
         const timer = normalizeTimerPayload(payload)
-        await updateRoomTimer(roomCode, timer)
+        const updated = await updateRoomTimer(roomCode, timer, socket.data.userId)
 
+        if (!updated) {
+          socket.emit('socket-error', {
+            event: 'sync-timer',
+            message: 'Only the room creator can control the shared timer.',
+          })
+          return
+        }
+
+        socket.join(roomCode)
+        socket.data.roomCode = roomCode
         io.to(roomCode).emit('sync-timer', {
           roomCode,
           timer,
@@ -667,7 +821,45 @@ export function initializeSocket(server, { origin = 'http://localhost:5173' } = 
       }
     })
 
-    socket.on('disconnect', () => {
+    socket.on('update-timer-settings', async (payload = {}, acknowledge) => {
+      const respond = typeof acknowledge === 'function' ? acknowledge : () => {}
+
+      try {
+        const roomCode = resolveRoomCode(socket, payload)
+        const settings = normalizeTimerSettings(payload)
+
+        if (!roomCode || !settings) {
+          respond({ ok: false, message: 'Invalid room or timer settings.' })
+          return
+        }
+
+        const timer = normalizeTimerPayload(payload)
+        timer.secondsLeft = getTimerDurationSeconds(timer.phase, settings)
+        timer.lastUpdatedAt = Date.now()
+
+        const updated = await updateRoomTimer(roomCode, timer, socket.data.userId, settings)
+
+        if (!updated) {
+          respond({ ok: false, message: 'Only the room creator can change shared timer settings.' })
+          return
+        }
+
+        socket.join(roomCode)
+        socket.data.roomCode = roomCode
+        io.to(roomCode).emit('timer-settings-updated', {
+          roomCode,
+          settings,
+          timer,
+          senderId: socket.data.userId,
+        })
+        respond({ ok: true })
+      } catch (error) {
+        handleSocketError('update-timer-settings', error)
+        respond({ ok: false, message: 'Could not update shared timer settings.' })
+      }
+    })
+
+    socket.on('disconnect', async () => {
       console.log(`[Socket] Disconnected: ${socket.id} (user: ${socket.data.userId})`)
       const roomCode = normalizeRoomCode(socket.data.roomCode)
       const memberId = toId(socket.data.userId)
@@ -676,41 +868,27 @@ export function initializeSocket(server, { origin = 'http://localhost:5173' } = 
         return
       }
 
-      // Check if the user still has OTHER connected sockets in the same
-      // room. If they do (e.g. multiple tabs), don't mark them as 'away'.
-      const roomSockets = io.sockets.adapter.rooms.get(roomCode)
-      if (roomSockets) {
-        for (const socketId of roomSockets) {
-          if (socketId === socket.id) {
-            continue
-          }
-
-          const otherSocket = io.sockets.sockets.get(socketId)
-
-          if (otherSocket && toId(otherSocket.data.userId) === memberId) {
-            console.log(`[Socket] User ${memberId} still has another socket (${socketId}) in room ${roomCode}; skipping 'away' status.`)
-            return
-          }
-        }
+      if (hasRoomSocketForUser(io, roomCode, memberId)) {
+        console.log(`[Socket] User ${memberId} remains connected in room ${roomCode}; skipping 'away' status.`)
+        return
       }
 
-      setMemberStatus(roomCode, memberId, 'away')
-        .then((updatedMember) => {
-          if (!updatedMember) {
-            return
-          }
+      try {
+        const updatedMember = await setMemberStatus(roomCode, memberId, 'away')
 
-          // Use io.to() instead of socket.to() because the socket has
-          // already been removed from the room by the time this fires.
+        if (updatedMember) {
           io.to(roomCode).emit('member-status', {
             roomCode,
             member: updatedMember,
             senderId: memberId,
           })
-        })
-        .catch((error) => {
-          handleSocketError('disconnect', error)
-        })
+
+        }
+
+        await deleteRoomIfUnoccupied(io, roomCode)
+      } catch (error) {
+        handleSocketError('disconnect', error)
+      }
     })
   })
 
